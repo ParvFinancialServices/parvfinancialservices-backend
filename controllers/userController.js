@@ -513,8 +513,9 @@ export const getCommissionHistory = async (req, res) => {
 
 export const getDSAData = async (req, res) => {
   try {
-    const pageSize = parseInt(req.query.pageSize) || 15;
-    const startAfterId = req.query.startAfterId || null;
+    const pageSize = 10;
+    const requestedPage = Number.parseInt(req.query.page, 10);
+    const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
     const singleId = req.query.id || null;
 
     // --------------------------------------------------------
@@ -545,58 +546,42 @@ export const getDSAData = async (req, res) => {
       });
     }
 
-    // --------------------------------------------------------
-    // CASE 2: PAGINATED DSA LIST (AGGREGATION)
-    // --------------------------------------------------------
-
-    let matchStage = { role: "DSA" };
-
-    // Apply cursor pagination using date & _id
-    if (startAfterId) {
-      const doc = await User.findById(startAfterId).lean();
-      if (doc) {
-        matchStage = {
-          ...matchStage,
-          date: { $lt: doc.date }, // show newer → older
-        };
-      }
+    const filter = { role: "DSA" };
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    if (search) {
+      const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      filter.$or = [
+        "username",
+        "full_name",
+        "phone_no",
+        "email",
+        "present_address",
+        "permanent_address",
+        "work_location",
+      ].map((field) => ({
+        [field]: { $regex: escapedSearch, $options: "i" },
+      }));
     }
 
-    const pipeline = [
-      { $match: matchStage },
-
-      // Sort newest first
-      { $sort: { date: -1 } },
-
-      // Limit
-      { $limit: pageSize },
-
-      {
-        $project: {
-          password: 0,
-          salt: 0,
-          __v: 0,
-        }
-      },
-    ];
-
-    const data = await User.aggregate(pipeline);
-
-    // Get total count
-    const totalCount = await User.countDocuments({ role: "DSA" });
+    const skip = (page - 1) * pageSize;
+    const [data, totalCount] = await Promise.all([
+      User.find(filter)
+        .select("-password -salt -__v")
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(pageSize)
+        .lean(),
+      User.countDocuments(filter),
+    ]);
     const totalPages = Math.ceil(totalCount / pageSize);
-
-    const firstDoc = data.length ? data[0] : null;
-    const lastDoc = data.length ? data[data.length - 1] : null;
 
     return res.status(200).json({
       success: true,
       data,
+      page,
       pageSize,
       totalPages,
       totalCount,
-      firstDocId: firstDoc ? firstDoc._id.toString() : null,
-      lastDocId: lastDoc ? lastDoc._id.toString() : null,
     });
 
   } catch (error) {
@@ -808,11 +793,17 @@ export const getUserDataById = async (req, res) => {
 };
 export const getLoanDataByType = async (req, res) => {
   try {
-    const username = req.query.username || '';
-    const isAdmin = req.userRole === 'Admin';
-    let filter = {};
-    if (username) filter.id_of_connector = username;
-    else if (!isAdmin) filter.id_of_connector = req.user.username;
+    const requestedUsername = req.query.username || '';
+    const isAdmin = String(req.userRole || '').toLowerCase() === 'admin';
+    const username = isAdmin ? requestedUsername : req.user.username;
+    const ownershipFilters = [];
+    if (!isAdmin) {
+      if (req.userId) ownershipFilters.push({ createdById: req.userId });
+      if (username) ownershipFilters.push({ id_of_connector: username });
+    }
+    const filter = isAdmin
+      ? (username ? { id_of_connector: username } : {})
+      : { $or: ownershipFilters };
     const pageSize = parseInt(req.query.pageSize) || 5;
     const currentPage = parseInt(req.query.currentPage) || 1;
     const startAfterDocId = req.query.startAfterDocId || null;
@@ -1088,5 +1079,3 @@ export const getUsersByRole = async (req, res) => {
     });
   }
 };
-
-

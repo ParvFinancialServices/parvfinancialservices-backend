@@ -268,6 +268,10 @@ export const createLoan = async (req, res) => {
             loanData.createdById = req.userId;
             loanData.createdByName = req.user.full_name || req.user.username;
             loanData.createdByRole = req.user.role;
+            if (String(req.userRole || "").toLowerCase() === "dsa") {
+                loanData.id_of_connector = req.user.username;
+                loanData.name_of_connector = req.user.full_name || req.user.username;
+            }
         }
 
         const loan = await Model.create(loanData);
@@ -306,10 +310,18 @@ export const getAllLoans = async (req, res) => {
 
         const modelInfo = getModelInfo(loanType);
         const selectedModels = modelInfo ? [modelInfo] : LOAN_MODELS;
+        const ownerFilters = [];
+        if (String(req.userRole || "").toLowerCase() === "dsa") {
+            if (req.userId) ownerFilters.push({ createdById: req.userId });
+            if (req.user?.username) ownerFilters.push({ id_of_connector: req.user.username });
+        }
 
         const results = await Promise.all(
             selectedModels.map(async ({ key, Model }) => {
                 const filter = buildModelFilter(query, key);
+                if (ownerFilters.length) {
+                    filter.$and = [...(filter.$and || []), { $or: ownerFilters }];
+                }
                 const docs = await Model.find(filter).lean();
                 return docs.map((d) => toUnifiedListItem(d, key));
             })
@@ -367,6 +379,14 @@ export const getLoanById = async (req, res) => {
 
         const found = lookups.find(Boolean);
         if (!found) return res.status(404).json({ success: false, message: "Loan not found" });
+
+        if (
+            String(req.userRole || "").toLowerCase() === "dsa" &&
+            String(found.loan.createdById || "") !== String(req.userId || "") &&
+            found.loan.id_of_connector !== req.user?.username
+        ) {
+            return res.status(404).json({ success: false, message: "Loan not found" });
+        }
 
         const normalizedData = { ...(found.loan || {}) };
         normalizedData.status = normalizeStatus(normalizedData.status) || normalizedData.status;
